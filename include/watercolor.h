@@ -3,6 +3,7 @@
 #include "type.h"
 #include <cuda_fp16.h>
 #include <string>
+#include <vector>
 
 #define paper_scale 0.5  //0.45
 #define PAPER_PADDING 32
@@ -84,6 +85,16 @@ struct KM
     float sr;
 };
 
+// One device buffer of the simulation state, for save/load/compare.
+struct StateField
+{
+    const char* name;
+    void* ptr;
+    size_t count;      // number of elements
+    int elem_size;     // bytes per element
+    char type;         // 'h' = __half, 'f' = float, 'u' = unsigned char
+};
+
 class WatercolorSimulator
 {
 public:
@@ -104,7 +115,27 @@ public:
 
     }
 
+    // One simulation step. Simulation() is the optimized path;
+    // SimulationReference() is the original 2023 kernels, kept to check
+    // the optimized path against (see tools/sim_replay.cu).
     void Simulation();
+    void SimulationReference();
+
+    // Save or restore every buffer the simulation reads or writes, plus the
+    // step counters, so one layer can be replayed from identical input.
+    void SaveState(const std::string& path);
+    void LoadState(const std::string& path);
+    std::vector<StateField> Fields() const;
+    unsigned int Tick1() const { return tick1; }
+    unsigned int Tick2() const { return tick2; }
+
+    // The optimized step double-buffers cell and water_region_flag. Flush()
+    // copies the current ones back into the buffers the caller owns; call it
+    // before anything outside Simulation() reads or writes those buffers.
+    void Flush();
+
+    int Width() const { return width; }
+    int Height() const { return height; }
 
     void Dry();
 
@@ -147,6 +178,17 @@ private:
 
     unsigned int tick1;
     unsigned int tick2;
+
+    // Optimized step (sim_fused.cu).
+    void SelectBuffers();
+    void InitZHalf();
+    __half* z_half;                     // z rounded to half once
+    unsigned char* cell_alt;
+    unsigned char* wrf_alt;
+    unsigned char *cell_cur, *cell_nxt; // cell before / after this step
+    unsigned char *wrf_cur, *wrf_nxt;
+    dim3 fused_grid;
+    int uv_grid_x, uv_grid_y;           // tiles the original UpdateUV covered
 
     int swe_tank_dim_x;
     int swe_tank_dim_y;

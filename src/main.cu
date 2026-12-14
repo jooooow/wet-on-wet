@@ -44,6 +44,7 @@ int main(int argc, char* argv[])
     cmd.add<int>("phase_divide_threshold", 0, "phase_divide_threshold", false, 40000);
     //cmd.add<int>("r_min", 0, "minimum brush radius", false, 4);
     cmd.add<float>("fineness", 0, "fineness", false, 0.5);
+    cmd.add<std::string>("dump_sim_state", 0, "save the simulation state before every layer to this directory (for tools/sim_replay)", false, "");
     cmd.add("dump_layers", 0, "save stroke canvas and simulation result after every layer");
     cmd.add<std::string>("data_dir", 0, "directory with paper textures and pigment file", false, "../data");
     cmd.parse_check(argc, argv);
@@ -63,6 +64,9 @@ int main(int argc, char* argv[])
     }
     printf("data_dir = %s\n", data_dir.c_str());
     const bool dump_layers = cmd.exist("dump_layers");
+    const std::string dump_sim_state = cmd.get<std::string>("dump_sim_state");
+    if(!dump_sim_state.empty())
+        std::filesystem::create_directories(dump_sim_state);
 
     int gpu_id = cmd.get<int>("gpu_id");
     int r = cmd.get<int>("radius");
@@ -702,6 +706,8 @@ int main(int argc, char* argv[])
         /******************simulation*******************/
         TIME_BEGIN2(simulation);
         watercolor_simulator.cleartick2();
+        if(!dump_sim_state.empty())
+            watercolor_simulator.SaveState(dump_sim_state + "/layer_" + std::to_string(layer_idx) + ".bin");
         for(int t = 0; t < render_time[layer_idx] * simscale; t++)
         {
             watercolor_simulator.Simulation();

@@ -263,6 +263,13 @@ WatercolorSimulator::WatercolorSimulator(
     cudaMemset(evap1, 0, height * width * sizeof(__half));
     cudaMemset(gk_temps, 0, height * width * sizeof(__half) * 5);
     cudaMemset(dks, 0, height * width * sizeof(__half) * 5);
+    cudaMalloc((void**)&z_half, height * width * sizeof(__half));
+    cudaMalloc((void**)&cell_alt, height * width);
+    cudaMalloc((void**)&wrf_alt, height * width);
+    cell_cur = cell;
+    cell_nxt = cell_alt;
+    wrf_cur = water_region_flag;
+    wrf_nxt = wrf_alt;
     CHECK_CUDA_ERR(simulation_memory);
     TIME_END(simulation_memory);
 
@@ -341,10 +348,15 @@ WatercolorSimulator::WatercolorSimulator(
     grid_size_uv_shared = dim3((width - 2 + 31) / 32, (height - 2 + 31) / 32);
     grid_size_uv_shared2 = dim3((width - 2 + 31) / 32, (height - 2 + 31) / 32, 2);
 
+    fused_grid = dim3((width + 31) / 32, (height + 31) / 32);
+    uv_grid_x = grid_size_uv_shared.x;
+    uv_grid_y = grid_size_uv_shared.y;
+    InitZHalf();
+
     TIME_END(simulation_init);
 }
 
-void WatercolorSimulator::Simulation()
+void WatercolorSimulator::SelectBuffers()
 {
     if(tick1 % 2 == 0)
     {
@@ -368,6 +380,11 @@ void WatercolorSimulator::Simulation()
         s1 = s_temp;
         s2 = s;
     }
+}
+
+void WatercolorSimulator::SimulationReference()
+{
+    SelectBuffers();
 
     UpdateH_shared<<<grid_size_32, block_size_32>>>(
         height,
@@ -474,6 +491,7 @@ void WatercolorSimulator::Simulation()
 
 void WatercolorSimulator::Dry()
 {
+    Flush();
     printf("dry!!!!!!!!\n");
     /*Render<<<render_grid_size, render_block_size>>>(
         height,
@@ -522,6 +540,7 @@ void WatercolorSimulator::ResetS(int flag)
 
 void WatercolorSimulator::Rendering(float exposure, float saturation)
 {
+    Flush();
     Render<<<render_grid_size, render_block_size>>>(
         height,
         width,
