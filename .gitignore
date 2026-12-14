@@ -1,0 +1,5 @@
+build/
+output/
+*.qdrep
+*.nsys-rep
+jobs/*.log
