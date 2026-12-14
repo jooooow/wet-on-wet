@@ -23,6 +23,7 @@ option(WOW_DEBUG_TIMING "Synchronize and print timing after every stage" OFF)
 find_package(CUDAToolkit REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(OpenMP REQUIRED COMPONENTS CXX)
+find_package(ZLIB REQUIRED)
 
 # Everything but main(), shared by the program and the test tools.
 add_library(wow_core STATIC
@@ -34,6 +35,7 @@ add_library(wow_core STATIC
     src/watercolor.cu
     src/sim_state.cu
     src/sim_fused.cu
+    src/png_writer.cpp
 )
 
 target_include_directories(wow_core PUBLIC ${PROJECT_SOURCE_DIR}/include)
@@ -50,6 +52,7 @@ target_compile_options(wow_core PUBLIC
 target_link_libraries(wow_core PUBLIC
     ${OpenCV_LIBS}
     OpenMP::OpenMP_CXX
+    ZLIB::ZLIB
     CUDA::cudart
 )
 

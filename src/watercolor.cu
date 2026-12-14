@@ -197,7 +197,7 @@ __host__ __device__ float f2(float x, float k)
 
 
 // Read a paper texture; it must cover the whole simulation canvas.
-static cv::Mat LoadPaper(const std::string& path, int flags, int width, int height)
+static cv::Mat LoadPaper(const std::string& path, int flags)
 {
     cv::Mat img = cv::imread(path, flags);
     if(img.empty())
@@ -205,13 +205,27 @@ static cv::Mat LoadPaper(const std::string& path, int flags, int width, int heig
         fprintf(stderr, "error: cannot read paper texture %s\n", path.c_str());
         exit(1);
     }
+    return img;
+}
+
+std::shared_future<PaperTextures> LoadPaperTexturesAsync(
+    const std::string& height_path, const std::string& image_path)
+{
+    return std::async(std::launch::async, [height_path, image_path] {
+        std::future<cv::Mat> height = std::async(std::launch::async, LoadPaper, height_path, cv::IMREAD_GRAYSCALE);
+        cv::Mat image = LoadPaper(image_path, cv::IMREAD_COLOR);
+        return PaperTextures{height.get(), image};
+    }).share();
+}
+
+static void CheckPaperSize(const cv::Mat& img, const char* what, int width, int height)
+{
     if(img.cols < width || img.rows < height)
     {
-        fprintf(stderr, "error: paper texture %s is %dx%d, smaller than the canvas %dx%d\n",
-                path.c_str(), img.cols, img.rows, width, height);
+        fprintf(stderr, "error: paper %s texture is %dx%d, smaller than the canvas %dx%d\n",
+                what, img.cols, img.rows, width, height);
         exit(1);
     }
-    return img;
 }
 
 WatercolorSimulator::WatercolorSimulator(
@@ -224,6 +238,20 @@ WatercolorSimulator::WatercolorSimulator(
     __half* gks,
     const std::string& paper_height_path,
     const std::string& paper_image_path
+) : WatercolorSimulator(_width, _height, gpu_output_canvas, cell, water_region_flag, h_old, gks,
+                        LoadPaperTexturesAsync(paper_height_path, paper_image_path).get())
+{
+}
+
+WatercolorSimulator::WatercolorSimulator(
+    int _width,
+    int _height,
+    BGRu8* gpu_output_canvas,
+    unsigned char* cell,
+    unsigned char* water_region_flag,
+    __half* h_old,
+    __half* gks,
+    const PaperTextures& paper_textures
 )
 {
     height = _height;
@@ -274,31 +302,16 @@ WatercolorSimulator::WatercolorSimulator(
     TIME_END(simulation_memory);
 
     TIME_BEGIN(simulation_prepare_paper);
-    #pragma omp parallel num_threads(2)
     {
-        if(omp_get_thread_num() == 1)
-        {
-            printf("thread 0\n");
-            TIME_BEGIN(read_paper_height);
-            cv::Mat paper_height = LoadPaper(paper_height_path, cv::IMREAD_GRAYSCALE, width, height);
-            TIME_END(read_paper_height);
-            paper_height = paper_height(cv::Rect(0, 0, width, height));
-            cv::normalize(paper_height, paper_height, 255, 0, cv::NORM_MINMAX);
-            cv::Mat paper_height_norm;
-            paper_height.convertTo(paper_height_norm, CV_32FC1, 1 / 255.0);
-            cudaMemcpy(z, ((float*)(paper_height_norm.data)), height * width * sizeof(float), cudaMemcpyHostToDevice);
-            std::cout<<"paper height prepared"<<std::endl;
-        }
-        else if(omp_get_thread_num() == 0)
-        {
-            printf("thread 1\n");
-            TIME_BEGIN(read_paper_img);
-            cv::Mat paper_img = LoadPaper(paper_image_path, cv::IMREAD_COLOR, width, height);
-            TIME_END(read_paper_img);
-            paper_img = paper_img(cv::Rect(0, 0, width, height)).clone();
-            cudaMemcpy(paper, paper_img.data, height * width * sizeof(BGRu8), cudaMemcpyHostToDevice);
-            std::cout << "paper img prepared" << std::endl;
-        }
+        CheckPaperSize(paper_textures.height, "height", width, height);
+        CheckPaperSize(paper_textures.image, "image", width, height);
+        cv::Mat paper_height;
+        cv::normalize(paper_textures.height(cv::Rect(0, 0, width, height)), paper_height, 255, 0, cv::NORM_MINMAX);
+        cv::Mat paper_height_norm;
+        paper_height.convertTo(paper_height_norm, CV_32FC1, 1 / 255.0);
+        cudaMemcpy(z, ((float*)(paper_height_norm.data)), height * width * sizeof(float), cudaMemcpyHostToDevice);
+        cv::Mat paper_img = paper_textures.image(cv::Rect(0, 0, width, height)).clone();
+        cudaMemcpy(paper, paper_img.data, height * width * sizeof(BGRu8), cudaMemcpyHostToDevice);
     }
 	TIME_END(simulation_prepare_paper);
 

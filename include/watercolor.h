@@ -2,6 +2,7 @@
 
 #include "type.h"
 #include <cuda_fp16.h>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,18 @@ struct KM
     float sr;
 };
 
+// Paper textures as decoded from disk, before cropping to the canvas.
+struct PaperTextures
+{
+    cv::Mat height;   // 8-bit grey
+    cv::Mat image;    // 8-bit BGR
+};
+
+// Decode both paper textures on background threads. Decoding takes a few
+// hundred milliseconds, so start it early and get() it when needed.
+std::shared_future<PaperTextures> LoadPaperTexturesAsync(
+    const std::string& height_path, const std::string& image_path);
+
 // One device buffer of the simulation state, for save/load/compare.
 struct StateField
 {
@@ -98,6 +111,18 @@ struct StateField
 class WatercolorSimulator
 {
 public:
+    WatercolorSimulator(
+        int _width,
+        int _height,
+        BGRu8* gpu_output_canvas,
+        unsigned char* cell,
+        unsigned char* water_region_flag,
+        __half* h_old,
+        __half* gks,
+        const PaperTextures& paper_textures
+    );
+
+    // Same, decoding the paper textures first.
     WatercolorSimulator(
         int _width,
         int _height,

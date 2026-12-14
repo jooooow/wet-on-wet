@@ -1,5 +1,6 @@
 #include <iostream>
 #include <filesystem>
+#include <future>
 #include <opencv2/opencv.hpp>
 #include "cuda_runtime.h"
 #include "device_launch_parameters.h"
@@ -10,6 +11,7 @@
 #include "render.h"
 #include "direction.h"
 #include "watercolor.h"
+#include "png_writer.h"
 
 #define LAYER_NUM 5
 
@@ -96,15 +98,22 @@ int main(int argc, char* argv[])
     //printf("r_min = %d\n", r_min);
     printf("fineness = %.2f\n", fineness);
 
+    // Decode the source photo and the paper textures on other threads while
+    // the CUDA context starts; the textures are needed only after the
+    // abstraction stage.
+    std::future<cv::Mat> src_img_future = std::async(std::launch::async, [&img_path] { return cv::imread(img_path); });
+    std::shared_future<PaperTextures> paper_textures = LoadPaperTexturesAsync(paper_height_path, paper_image_path);
+
     printf("use gpu[%d]\n", gpu_id);
     TIME_BEGIN(set_device);
     cudaSetDevice(gpu_id);
+    cudaFree(0);  // create the context now, while the images decode
     TIME_END(set_device);
     printf("init CUDA context done\n");
 
     // read src image
     TIME_BEGIN(read_src_img);
-    cv::Mat src_img = cv::imread(img_path);
+    cv::Mat src_img = src_img_future.get();
     if(src_img.empty())
     {
         printf("image path error!\n");
@@ -280,8 +289,7 @@ int main(int argc, char* argv[])
         gpu_water_region_flag,
         gpu_h_old,
         gpu_gks,
-        paper_height_path,
-        paper_image_path
+        paper_textures.get()
     );
     TIME_END(prepare_simulator);
 
@@ -768,7 +776,11 @@ int main(int argc, char* argv[])
 
     BGRu8* cpu_output_canvas = new BGRu8[sim_width * sim_height];
     cudaMemcpy(cpu_output_canvas, gpu_output_canvas, sim_width * sim_height * sizeof(BGRu8), cudaMemcpyDeviceToHost);
-    ShowBGRImg(sim_width, sim_height, cpu_output_canvas, "result");
+    if(!WritePngParallel(SAVE_ROOT + "result.png", sim_width, sim_height, (const unsigned char*)cpu_output_canvas))
+    {
+        fprintf(stderr, "error: cannot write %sresult.png\n", SAVE_ROOT.c_str());
+        return 1;
+    }
     TIME_END(save_output_canvas);
 
     //TIME_BEGIN(watercolor_simulation);
