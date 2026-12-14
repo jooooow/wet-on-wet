@@ -18,6 +18,8 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
     set(CMAKE_CUDA_ARCHITECTURES 86)
 endif()
 
+option(WOW_DEBUG_TIMING "Synchronize and print timing after every stage" OFF)
+
 find_package(CUDAToolkit REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(OpenMP REQUIRED COMPONENTS CXX)
@@ -33,6 +35,10 @@ add_executable(watercolor
 )
 
 target_include_directories(watercolor PRIVATE ${PROJECT_SOURCE_DIR}/include)
+
+if(WOW_DEBUG_TIMING)
+    target_compile_definitions(watercolor PRIVATE WOW_DEBUG_TIMING)
+endif()
 
 # nvcc forwards host-compiler OpenMP flags via -Xcompiler.
 target_compile_options(watercolor PRIVATE

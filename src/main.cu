@@ -733,6 +733,7 @@ int main(int argc, char* argv[])
 
         CHECK_CUDA_ERR(simulation);
     }
+    cudaDeviceSynchronize();  // kernels are asynchronous: wait before stopping the clock
     TIME_END_required(compute);
 
     //ShowBGRImg(width, height, cpu_gcanvas, "cpu_gcanvas");

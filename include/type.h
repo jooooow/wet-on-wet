@@ -38,8 +38,9 @@ extern std::string SAVE_ROOT;
 						  }
 
 
-// debug switch
-#if 1
+// Debug timing: synchronize after every step and print per-stage times.
+// Enable with cmake -DWOW_DEBUG_TIMING=ON.
+#ifdef WOW_DEBUG_TIMING
 
 #define CHECK_CUDA_ERR(a) cudaDeviceSynchronize();\
                           cudaError_t cuda_err_##a = cudaGetLastError();\
