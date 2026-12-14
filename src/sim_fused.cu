@@ -81,7 +81,9 @@ __global__ void __launch_bounds__(kThreads) StepFused(
     const unsigned char* __restrict__ cell_in,
     unsigned char* __restrict__ cell_out,
     const unsigned char* __restrict__ wrf_in,
-    unsigned char* __restrict__ wrf_out
+    unsigned char* __restrict__ wrf_out,
+    const unsigned char* __restrict__ flags_prev,
+    unsigned char* __restrict__ flags_cur
 )
 {
     // Index conventions follow UpdateUV_shared so its body can be reused:
@@ -108,6 +110,28 @@ __global__ void __launch_bounds__(kThreads) StepFused(
     const int x0 = blockIdx.x * kTile;
     const int y0 = blockIdx.y * kTile;
     const int tid = threadIdx.y * kThreadsX + threadIdx.x;
+    const int tile = blockIdx.y * gridDim.x + blockIdx.x;
+
+    // ---- skip a tile whose inputs equal those of two steps ago
+    // A tile reads only the 3x3 tiles around it. flags hold bit 0 = "outputs
+    // changed in the last step", bit 1 = "... in the step before". If neither
+    // happened anywhere in the 3x3, this step's inputs are the inputs of two
+    // steps ago, so the outputs are what the output buffers already hold.
+    {
+        bool quiet = true;
+        for(int dy = -1; dy <= 1; dy++)
+            for(int dx = -1; dx <= 1; dx++)
+            {
+                int nx = (int)blockIdx.x + dx, ny = (int)blockIdx.y + dy;
+                if(nx >= 0 && nx < (int)gridDim.x && ny >= 0 && ny < (int)gridDim.y)
+                    quiet = quiet && flags_prev[ny * gridDim.x + nx] == 0;
+            }
+        if(quiet)
+        {
+            if(tid == 0) flags_cur[tile] = 0;
+            return;
+        }
+    }
 
     // ---- load
     for(int k = tid; k < 35 * 35; k += kThreads)
@@ -141,11 +165,13 @@ __global__ void __launch_bounds__(kThreads) StepFused(
     __syncthreads();
 
     // ---- UpdateH on R, and the vertical evaporation blur (EvaporateY)
+    int wet_local = 0;
     for(int k = tid; k < 33 * 33; k += kThreads)
     {
         int a = k / 33, b = k % 33;
         int x = x0 + b, y = y0 + a;
         unsigned char this_cell = sh_c[a][b];
+        wet_local |= (this_cell == WATER || this_cell == FREE);
         __half hn;
         if((this_cell == WATER || this_cell == FREE) && Interior(x, y, width, height))
         {
@@ -182,7 +208,13 @@ __global__ void __launch_bounds__(kThreads) StepFused(
         }
         sh_ev[a][b] = e;
     }
-    __syncthreads();
+    // A dry tile (no WATER or FREE cell in R) leaves h alone and sets the
+    // velocities to zero; only the capillary layer and cell states can still
+    // change. It compares what it computes with what the buffers hold, writes
+    // only the differences and reports whether there were any. A wet tile
+    // writes everything and always reports a change.
+    const bool wet = __syncthreads_or(wet_local);
+    int changed = wet;
 
     // ---- UpdateUV on T (body copied from UpdateUV_shared)
     if(blockIdx.x < uv_grid_x && blockIdx.y < uv_grid_y)
@@ -284,8 +316,16 @@ __global__ void __launch_bounds__(kThreads) StepFused(
             // not the ones past the end of the u buffer.
             size_t ui = (size_t)pidx_y * (width + 1) + pidx_x;
             size_t vi = (size_t)pidx_y * width + pidx_x;
-            if(ui < (size_t)height * (width + 1)) u_new[ui] = u_new_out;
-            if(vi < (size_t)(height + 1) * width) v_new[vi] = v_new_out;
+            if(ui < (size_t)height * (width + 1))
+            {
+                if(wet) u_new[ui] = u_new_out;
+                else if(__half_as_ushort(u_new[ui]) != __half_as_ushort(u_new_out)) { u_new[ui] = u_new_out; changed = 1; }
+            }
+            if(vi < (size_t)(height + 1) * width)
+            {
+                if(wet) v_new[vi] = v_new_out;
+                else if(__half_as_ushort(v_new[vi]) != __half_as_ushort(v_new_out)) { v_new[vi] = v_new_out; changed = 1; }
+            }
         }
     }
 
@@ -377,9 +417,6 @@ __global__ void __launch_bounds__(kThreads) StepFused(
             s_out -= __hmin(s_out, SWE_EVAP_DAMP);
         }
 
-        h_new[pixel_idx] = h_new_this;
-        s_new[pixel_idx] = s_out;
-
         // UpdateCell
         unsigned char c_out = this_cell, f_out = wrf_in[pixel_idx];
         if(__heq(h_new_this, 0) && __hlt(s_out, CAP_delta))
@@ -405,9 +442,23 @@ __global__ void __launch_bounds__(kThreads) StepFused(
                 f_out = 0;
             }
         }
-        cell_out[pixel_idx] = c_out;
-        wrf_out[pixel_idx] = f_out;
+        if(wet)
+        {
+            h_new[pixel_idx] = h_new_this;
+            s_new[pixel_idx] = s_out;
+            cell_out[pixel_idx] = c_out;
+            wrf_out[pixel_idx] = f_out;
+        }
+        else
+        {
+            // h is unchanged here: no cell of the tile is WATER or FREE.
+            if(__half_as_ushort(s_new[pixel_idx]) != __half_as_ushort(s_out)) { s_new[pixel_idx] = s_out; changed = 1; }
+            if(cell_out[pixel_idx] != c_out) { cell_out[pixel_idx] = c_out; changed = 1; }
+            if(wrf_out[pixel_idx] != f_out) { wrf_out[pixel_idx] = f_out; changed = 1; }
+        }
     }
+    changed = __syncthreads_or(changed);
+    if(tid == 0) flags_cur[tile] = (changed ? 1 : 0) | ((flags_prev[tile] & 1) << 1);
 #undef H_
 #undef HN_
 #undef U_
@@ -549,7 +600,8 @@ void WatercolorSimulator::Simulation()
     StepFused<<<fused_grid, dim3(kThreadsX, kThreadsY)>>>(
         height, width, uv_grid_x, uv_grid_y,
         h2, h1, u2, u1, v2, v1, s2, s1, z_half,
-        cell_cur, cell_nxt, wrf_cur, wrf_nxt
+        cell_cur, cell_nxt, wrf_cur, wrf_nxt,
+        tile_flags + ((tick1 + 1) % 2) * num_tiles, tile_flags + (tick1 % 2) * num_tiles
     );
     std::swap(cell_cur, cell_nxt);
     std::swap(wrf_cur, wrf_nxt);
@@ -585,4 +637,7 @@ void WatercolorSimulator::Flush()
     cell_nxt = cell_alt;
     wrf_cur = water_region_flag;
     wrf_nxt = wrf_alt;
+    // The buffers may be changed from outside before the next step: no tile
+    // may be skipped until every tile has run twice.
+    cudaMemsetAsync(tile_flags, 3, 2 * num_tiles);
 }

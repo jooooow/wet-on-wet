@@ -188,6 +188,8 @@ private:
     unsigned char *cell_cur, *cell_nxt; // cell before / after this step
     unsigned char *wrf_cur, *wrf_nxt;
     dim3 fused_grid;
+    int num_tiles;
+    unsigned char* tile_flags;          // 2 x num_tiles, see StepFused
     int uv_grid_x, uv_grid_y;           // tiles the original UpdateUV covered
 
     int swe_tank_dim_x;

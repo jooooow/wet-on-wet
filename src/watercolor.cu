@@ -349,6 +349,9 @@ WatercolorSimulator::WatercolorSimulator(
     grid_size_uv_shared2 = dim3((width - 2 + 31) / 32, (height - 2 + 31) / 32, 2);
 
     fused_grid = dim3((width + 31) / 32, (height + 31) / 32);
+    num_tiles = fused_grid.x * fused_grid.y;
+    cudaMalloc((void**)&tile_flags, 2 * num_tiles);
+    cudaMemset(tile_flags, 3, 2 * num_tiles);
     uv_grid_x = grid_size_uv_shared.x;
     uv_grid_y = grid_size_uv_shared.y;
     InitZHalf();
